@@ -4,7 +4,7 @@
 
 Telegram → Vercel API → renderer service → 7 generated scene images + AI DJ instrumental → FFmpeg MP4 mix → Telegram video draft.
 
-The renderer can create a 21-second vertical MP4 from seven generated still scenes. An optional ACE-Step 1.5 adapter generates an original instrumental, then FFmpeg mixes it under the video with a low music level and fade-in/fade-out. If no ACE-Step endpoint is configured or generation fails, the video still completes silently and the returned audioStatus explains why. The bot token stays in HQ Bot. Captions/subtitles and a public media URL for Buffer remain separate work.
+The renderer can create a 21-second vertical MP4 from seven generated still scenes. An optional ACE-Step 1.5 adapter supports either a self-hosted REST API or the official Hugging Face ZeroGPU Gradio Space, then FFmpeg mixes the original instrumental under the video with a low music level and fade-in/fade-out. If no ACE-Step endpoint is configured or generation fails, the video still completes silently and the returned audioStatus explains why. The bot token stays in HQ Bot. Captions/subtitles and a public media URL for Buffer remain separate work.
 
 The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error is returned with its error message; it is not silently reported as a successful video.
 
@@ -19,7 +19,7 @@ The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error
 
 ### Runtime constraints
 
-The API route has a 60-second maximum duration and currently allows up to 58 seconds for the renderer request. Seven scene requests are generated in small parallel batches, while music generation runs concurrently. ACE-Step polling is bounded to 30 seconds to fit the existing 60-second API request window. Provider delays or Telegram upload delays can still cause a timeout. This is a prototype, not an unlimited background queue.
+The API route has a 60-second maximum duration and currently allows up to 58 seconds for the renderer request. Seven scene requests are generated in small parallel batches, while music generation runs concurrently. Hugging Face queue waiting is bounded to 42 seconds to fit the existing 60-second API request window. Provider delays or Telegram upload delays can still cause a timeout. This is a prototype, not an unlimited background queue.
 
 ### Endpoints
 
@@ -35,6 +35,6 @@ Do not put bot tokens or other secrets in request bodies, browser code, or publi
 
 ### AI DJ / Producer
 
-The soundtrack director selects an instrumental brief from the video topic (cinematic fantasy, melodic deep house, ambient lo-fi, or modern electronic pop), with a target tempo and key. ACE-Step 1.5 is called in instrumental-only text-to-music mode for a 21-second WAV. FFmpeg mixes the generated audio at 22% volume with short fades and encodes AAC into the MP4.
+The soundtrack director selects an instrumental brief from the video topic (cinematic fantasy, melodic deep house, ambient lo-fi, or modern electronic pop), with a target tempo and key. ACE-Step 1.5 is called through the official Hugging Face Gradio queue API in instrumental-only mode for a 21-second WAV. The adapter discovers the published `/lambda_5` schema at runtime, submits to the queue, reads the completed result, downloads the generated audio, and FFmpeg mixes it at 22% volume with short fades before AAC encoding.
 
-**Important deployment dependency:** the code integration is implemented, but ACESTEP_API_URL must point to a running ACE-Step 1.5 API service before AI-generated soundtracks can be produced. A free Hugging Face ZeroGPU Space can expose a Gradio API, but its free GPU quota and model compatibility must be checked; this repository currently targets the ACE-Step REST API, not an arbitrary Gradio Space endpoint. No paid music API is used by this adapter.
+**Important deployment dependency:** `HF_TOKEN` must be configured in Vercel before the Hugging Face adapter can generate music. Hugging Face documents a 5-minute daily ZeroGPU allowance for free accounts; queue availability and generation speed are not guaranteed. The renderer preserves the silent-video fallback if the Space is unavailable or the quota is exhausted. No paid music API is used by this adapter.
