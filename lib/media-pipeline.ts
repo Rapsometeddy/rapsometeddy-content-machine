@@ -16,7 +16,9 @@ export async function renderContent(input:RenderInput) {
   try {
     const url = new URL("/render",workerUrl);
     const headers:Record<string,string> = {"content-type":"application/json"};
-    if (process.env.RENDER_WORKER_SECRET) headers["x-render-secret"] = process.env.RENDER_WORKER_SECRET;
+    const renderSecret = process.env.RENDER_WORKER_SECRET;
+    if (!renderSecret) throw err("renderer-dispatch","RENDER_WORKER_SECRET is missing; refusing an unauthenticated renderer request.");
+    headers["x-render-secret"] = renderSecret;
     const response = await fetch(url,{method:"POST",headers,body:JSON.stringify({prompt:input.prompt,telegramChatId:input.telegramChatId}),signal:AbortSignal.timeout(58_000)});
     const raw = await response.text();
     let result:any = null; try { result = JSON.parse(raw); } catch {}
