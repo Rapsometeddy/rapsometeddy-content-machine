@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.PORT || 80);
 const HQ_MEDIA_UPLOAD_URL = process.env.HQ_MEDIA_UPLOAD_URL || "";
-const HQ_MEDIA_DOWNLOAD_URL = process.env.HQ_MEDIA_DOWNLOAD_URL || HQ_MEDIA_UPLOAD_URL.replace(/media-upload(?:\\.js)?(?:\\?.*)?$/, "media-download.js");
+const HQ_MEDIA_DOWNLOAD_URL = process.env.HQ_MEDIA_DOWNLOAD_URL || (HQ_MEDIA_UPLOAD_URL ? HQ_MEDIA_UPLOAD_URL.replace(/media-upload(?:\\.js)?$/, "media-download") : "");
 const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POLLINATIONS_KEY || "";
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
 const ACESTEP_API_URL = (process.env.ACESTEP_API_URL || "").replace(/\/$/, "");
