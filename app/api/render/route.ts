@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { renderContent } from "../../../lib/media-pipeline";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 export async function GET() {
