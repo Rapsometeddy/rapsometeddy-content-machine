@@ -8,6 +8,8 @@ const PORT = Number(process.env.PORT || 80);
 const HQ_MEDIA_UPLOAD_URL = process.env.HQ_MEDIA_UPLOAD_URL || "";
 const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POLLINATIONS_KEY || "";
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
+const ACESTEP_API_URL = (process.env.ACESTEP_API_URL || "").replace(/\\/$/, "");
+const ACESTEP_API_KEY = process.env.ACESTEP_API_KEY || "";
 const FFMPEG_PATH = process.env.FFMPEG_PATH || "/usr/bin/ffmpeg";
 const SCENE_COUNT = 7;
 const SCENE_SECONDS = 3;
@@ -63,7 +65,57 @@ function runFfmpeg(args) {
     child.on("close", code => code === 0 ? resolve() : reject(new Error("FFmpeg exited with code " + code + ": " + stderr.slice(-3500))));
   });
 }
-async function createVideo(dir, images) {
+function createDjBrief(topic) {
+  const t = topic.toLowerCase();
+  if (/anime|fantasy|adventure|story|episode/.test(t)) return {mood:"cinematic uplifting fantasy",genre:"orchestral electronic",bpm:112,key:"D minor",instruments:"warm strings, soft piano, atmospheric pads, gentle taiko-style percussion"};
+  if (/business|money|entrepreneur|success|motivation|technology|tech|ai/.test(t)) return {mood:"confident futuristic and motivational",genre:"melodic deep house",bpm:122,key:"A minor",instruments:"deep rounded bass, crisp electronic drums, shimmering synth arpeggios, warm analog pads"};
+  if (/calm|study|focus|relax/.test(t)) return {mood:"calm focused and warm",genre:"ambient lo-fi electronic",bpm:88,key:"C major",instruments:"soft keys, mellow bass, brushed percussion, airy pads"};
+  return {mood:"energetic positive and modern",genre:"instrumental electronic pop",bpm:118,key:"G major",instruments:"punchy drums, melodic synths, warm bass, subtle piano"};
+}
+async function generateInstrumental(dir, topic) {
+  if (!ACESTEP_API_URL) return {file:null,status:"not-configured",reason:"ACESTEP_API_URL is not configured"};
+  const brief = createDjBrief(topic);
+  const headers = {"content-type":"application/json"};
+  if (ACESTEP_API_KEY) headers.authorization = "Bearer " + ACESTEP_API_KEY;
+  const submit = await fetch(ACESTEP_API_URL + "/release_task", {
+    method:"POST",headers,
+    body:JSON.stringify({
+      task_type:"text2music",prompt:"Original instrumental soundtrack only, no vocals, no speech. " + brief.genre + ", " + brief.mood + ". Instruments: " + brief.instruments + ". Polished professional production, clear melodic hook, smooth intro and outro, suitable under a short vertical video about: " + topic.slice(0,500),
+      lyrics:"",thinking:false,audio_duration:VIDEO_SECONDS,audio_format:"wav",bpm:brief.bpm,key_scale:brief.key,
+      model:"acestep-v15-turbo",inference_steps:8,batch_size:1,use_random_seed:true
+    }),
+    signal:AbortSignal.timeout(20_000)
+  });
+  const submitted = await submit.json().catch(()=>({}));
+  if (!submit.ok || submitted.code && submitted.code !== 200 || !submitted.data?.task_id) throw new Error("ACE-Step task submission failed: " + (submitted.error || submit.status));
+  const taskId = submitted.data.task_id;
+  let task = null;
+  for (let i=0;i<45;i++) {
+    await new Promise(resolve=>setTimeout(resolve,4000));
+    const poll = await fetch(ACESTEP_API_URL + "/query_result", {
+      method:"POST",headers,body:JSON.stringify({task_id_list:[taskId]}),signal:AbortSignal.timeout(15_000)
+    });
+    const polled = await poll.json().catch(()=>({}));
+    if (!poll.ok || polled.code && polled.code !== 200) throw new Error("ACE-Step status check failed: " + (polled.error || poll.status));
+    task = Array.isArray(polled.data) ? polled.data[0] : null;
+    if (task?.status === 1) break;
+    if (task?.status === 2) throw new Error("ACE-Step music generation failed");
+  }
+  if (task?.status !== 1) throw new Error("ACE-Step music generation timed out after 3 minutes");
+  let results;
+  try { results = typeof task.result === "string" ? JSON.parse(task.result) : task.result; } catch { results = []; }
+  const item = Array.isArray(results) ? results.find(x=>x.status === 1 && x.file) : null;
+  if (!item?.file) throw new Error("ACE-Step completed without an audio file");
+  const audioUrl = new URL(item.file, ACESTEP_API_URL);
+  const audioResponse = await fetch(audioUrl,{headers:ACESTEP_API_KEY?{authorization:"Bearer "+ACESTEP_API_KEY}:{},signal:AbortSignal.timeout(30_000)});
+  if (!audioResponse.ok) throw new Error("ACE-Step audio download failed: " + audioResponse.status);
+  const audio = Buffer.from(await audioResponse.arrayBuffer());
+  if (!audio.length || audio.length > 30*1024*1024) throw new Error("Generated soundtrack is empty or exceeds 30 MB");
+  const audioFile = path.join(dir,"ai-dj-instrumental.wav");
+  await fs.writeFile(audioFile,audio);
+  return {file:audioFile,status:"generated",genre:brief.genre,bpm:brief.bpm,model:"ACE-Step 1.5"};
+}
+async function createVideo(dir, images, soundtrackFile = null) {
   const listFile = path.join(dir, "scenes.txt");
   const videoFile = path.join(dir, "rapsometeddy.mp4");
   const lines = [];
@@ -76,8 +128,10 @@ async function createVideo(dir, images) {
   await runFfmpeg([
     "-hide_banner","-loglevel","error","-y",
     "-f","concat","-safe","0","-i",listFile,
+    ...(soundtrackFile ? ["-i",soundtrackFile] : []),
     "-vf","scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-    "-t",String(VIDEO_SECONDS),"-an",
+    ...(soundtrackFile ? ["-filter:a","volume=0.22,afade=t=in:st=0:d=0.8,afade=t=out:st="+Math.max(0,VIDEO_SECONDS-1.2)+":d=1.2","-map","0:v:0","-map","1:a:0","-c:a","aac","-b:a","128k","-shortest"] : ["-an"]),
+    "-t",String(VIDEO_SECONDS),
     "-c:v","libx264","-preset","veryfast","-crf","25","-movflags","+faststart",
     videoFile
   ]);
@@ -123,15 +177,21 @@ async function render(body) {
       }));
       images.push(...batch);
     }
-    const video = await createVideo(dir,images);
-    const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds");
-    return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,telegramMessageId:sent.message_id || null,telegramFileId:sent.video?.file_id || null};
+    let music;
+    try { music = await generateInstrumental(dir,prompt); }
+    catch (error) {
+      console.error("[AI_DJ_GENERATION_FAILED]",error.message);
+      music = {file:null,status:"failed",reason:error.message};
+    }
+    const video = await createVideo(dir,images,music.file);
+    const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds" + (music.file ? " · original AI DJ instrumental" : " · soundtrack pending"));
+    return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,audioStatus:music.status,audioGenre:music.genre || null,audioBpm:music.bpm || null,audioReason:music.reason || null,telegramMessageId:sent.messageId || null,telegramFileId:sent.fileId || null};
   } finally {
     await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
   }
 }
 const server = http.createServer(async (req,res) => {
-  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),ffmpeg:Boolean(FFMPEG_PATH)}});
+  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDj:Boolean(ACESTEP_API_URL),ffmpeg:Boolean(FFMPEG_PATH)}});
   if (req.method!=="POST" || req.url!=="/render") return json(res,404,{ok:false,error:"Not found"});
   if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
   if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
