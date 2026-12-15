@@ -5,8 +5,24 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
+export async function GET() {
+  const workerUrl = process.env.MEDIA_RENDERER_URL;
+  if (!workerUrl) return NextResponse.json({ok:false,error:"Renderer service binding is missing"},{status:503});
+  try {
+    const response = await fetch(new URL("/health",workerUrl),{signal:AbortSignal.timeout(5000),cache:"no-store"});
+    const health = await response.json();
+    return NextResponse.json({ok:response.ok && health.ok===true,renderer:health},{status:response.ok?200:503});
+  } catch (error) {
+    return NextResponse.json({ok:false,error:"Renderer health check failed"},{status:503});
+  }
+}
+
 export async function POST(req: NextRequest) {
   const startedAt = Date.now();
+  const expected = process.env.RENDER_WORKER_SECRET;
+  if (!expected || req.headers.get("x-render-secret") !== expected) {
+    return NextResponse.json({ok:false,error:"Unauthorized"},{status:401});
+  }
   try {
     const body = await req.json();
     const result = await renderContent({
