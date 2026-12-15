@@ -105,11 +105,15 @@ async function render(body) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rapsometeddy-video-"));
   const images = [];
   try {
-    for (let i=0;i<SCENE_COUNT;i++) {
-      const file = path.join(dir, "scene-" + (i+1) + ".png");
-      const scenePrompt = prompt + ". Scene " + (i+1) + " of " + SCENE_COUNT + ". Vertical 9:16 social-media visual, polished Rapsometeddy visual identity, consistent characters and art direction, no readable text.";
-      const bytes = await downloadScene(scenePrompt,file);
-      images.push({file,bytes});
+    for (let start=0; start<SCENE_COUNT; start+=3) {
+      const batch = await Promise.all(Array.from({length:Math.min(3,SCENE_COUNT-start)}, async (_,offset) => {
+        const i = start + offset;
+        const file = path.join(dir, "scene-" + (i+1) + ".png");
+        const scenePrompt = prompt + ". Scene " + (i+1) + " of " + SCENE_COUNT + ". Vertical 9:16 social-media visual, polished Rapsometeddy visual identity, consistent characters and art direction, no readable text.";
+        const bytes = await downloadScene(scenePrompt,file);
+        return {file,bytes};
+      }));
+      images.push(...batch);
     }
     const video = await createVideo(dir,images);
     const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds");
