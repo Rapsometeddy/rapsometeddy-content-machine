@@ -97,7 +97,7 @@ async function sendTelegramVideo(chatId, file, caption) {
       "content-type": "video/mp4",
       "x-render-secret": RENDER_SECRET,
       "x-telegram-chat-id": String(chatId),
-      "x-video-caption": caption || ""
+      "x-video-caption-base64": Buffer.from(caption || "", "utf8").toString("base64url")
     },
     body: video,
     signal: AbortSignal.timeout(30_000)
