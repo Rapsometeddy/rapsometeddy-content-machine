@@ -32,14 +32,15 @@ export async function POST(req:NextRequest){
 
     await tg(token,"sendMessage",{
       chat_id:chatId,
-      text:"🖼️ Image pipeline started: generating 7 scenes."
+      text:"🎬 Video draft started: generating 7 scenes."
     });
 
     try{
       const result=await renderContent({prompt,telegramChatId:chatId});
+      const renderStage = result.stages?.[0] || {};
       await tg(token,"sendMessage",{
         chat_id:chatId,
-        text:"✅ Image pipeline finished.\n🖼️ Scenes sent: "+(result.stages[0]?.count || 0)+"/7\n🔎 Trace: "+result.traceId
+        text:"✅ Video draft finished.\n🎬 Format: MP4\n🖼️ Scenes: "+(renderStage.sceneCount || 0)+"/7\n⏱️ Duration: "+(renderStage.durationSeconds || 0)+" seconds\n🔎 Trace: "+result.traceId
       });
       return NextResponse.json({ok:true,traceId:result.traceId,stages:result.stages});
     }catch(e:any){
