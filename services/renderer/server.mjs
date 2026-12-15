@@ -116,10 +116,14 @@ async function generateFromHuggingFace(dir, topic, brief) {
     }),
     signal:AbortSignal.timeout(20_000)
   });
-  const submitted = await submit.json().catch(()=>({}));
+  const submitText = await submit.text();
+  let submitted = {};
+  try { submitted = submitText ? JSON.parse(submitText) : {}; } catch { submitted = {raw:submitText}; }
   if (!submit.ok || !submitted.job_id) {
-    const detail = submitted.detail || submitted.error || submitted.message || ("HTTP "+submit.status);
-    throw new Error("ACE-Step task submission failed: "+String(detail).slice(0,350));
+    const detail = submitted.detail ?? submitted.error ?? submitted.message ?? submitted.raw ?? ("HTTP "+submit.status);
+    const detailText = typeof detail === "string" ? detail : JSON.stringify(detail);
+    console.error("[AI_DJ_SUBMIT_RESPONSE]", JSON.stringify({status:submit.status,host:HF_SPACE_URL,contentType:submit.headers.get("content-type"),detail:detailText?.slice(0,1200)}));
+    throw new Error("ACE-Step task submission failed (HTTP "+submit.status+"): "+String(detailText || "No response body").slice(0,900));
   }
   let job = null;
   for (let i=0;i<24;i++) {
@@ -130,7 +134,7 @@ async function generateFromHuggingFace(dir, topic, brief) {
     job = await poll.json().catch(()=>({}));
     if (!poll.ok) throw new Error("ACE-Step job status failed: HTTP "+poll.status);
     if (job.status==="succeeded") break;
-    if (job.status==="failed") throw new Error("ACE-Step generation failed: "+String(job.error || "unknown error").slice(0,350));
+    if (job.status==="failed") { const detail=typeof job.error==="string"?job.error:JSON.stringify(job.error ?? "unknown error"); throw new Error("ACE-Step generation failed: "+String(detail).slice(0,900)); }
   }
   if (job?.status!=="succeeded") throw new Error("ACE-Step music generation is still "+String(job?.status || "pending")+" after 43 seconds");
   const audioPath = findAudioPath(job.result);
