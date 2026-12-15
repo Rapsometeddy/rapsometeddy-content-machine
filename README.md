@@ -4,15 +4,15 @@
 
 Telegram → Vercel API → renderer service → 7 generated scene images → FFmpeg MP4 slideshow → Telegram video draft.
 
-The current renderer creates a **silent 21-second vertical MP4** from seven generated still scenes and sends the video draft back to the Telegram chat. It does not yet add a soundtrack, captions/subtitles, or provide a public media URL for Buffer or other distribution services. Those are separate integration steps and must be tested before describing the full publishing pipeline as ready.
+The current renderer creates a **silent 21-second vertical MP4** from seven generated still scenes and relays it through the authenticated HQ Bot upload endpoint to the requesting Telegram chat. The bot token stays in HQ Bot. It does not yet add a soundtrack, captions/subtitles, or provide a public media URL for Buffer or other distribution services. Those are separate integration steps and must be tested before describing the full publishing pipeline as ready.
 
 The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error is returned with its error message; it is not silently reported as a successful video.
 
 ### Environment
 
-- `BOT_TOKEN` — Telegram bot token; required by both the webhook app and renderer service.
+- `HQ_MEDIA_UPLOAD_URL` — authenticated HQ Bot endpoint that sends the finished MP4 to the requesting Telegram chat. The Telegram bot token remains stored only in HQ Bot.
 - `POLLINATIONS_API_KEY` — optional if the image endpoint/account requires it.
-- `RENDER_WORKER_SECRET` — required shared secret; requests fail closed when it is missing.
+- `RENDER_WORKER_SECRET` — required shared secret used for both web-to-renderer and renderer-to-HQ Bot authentication; requests fail closed when it is missing.
 - `MEDIA_RENDERER_URL` — Vercel service binding for the renderer.
 
 ### Runtime constraints
@@ -21,7 +21,7 @@ The API route has a 60-second maximum duration and currently allows up to 58 sec
 
 ### Endpoints
 
-- `POST /api/telegram` — Telegram webhook.
+- `POST /api/telegram` — legacy Telegram webhook handler (the active command webhook is HQ Bot).
 - `GET /api/render` — renderer health check (reports service and configuration status, not a full render test).
 - `POST /api/render` — protected direct pipeline test; requires the `x-render-secret` header matching `RENDER_WORKER_SECRET`.
 
