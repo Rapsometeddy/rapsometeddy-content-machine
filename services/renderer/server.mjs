@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.PORT || 80);
 const HQ_MEDIA_UPLOAD_URL = process.env.HQ_MEDIA_UPLOAD_URL || "";
+const HQ_MEDIA_DOWNLOAD_URL = process.env.HQ_MEDIA_DOWNLOAD_URL || (HQ_MEDIA_UPLOAD_URL ? HQ_MEDIA_UPLOAD_URL.replace(/media-upload(?:\.js)?$/, "media-download") : "");
 const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POLLINATIONS_KEY || "";
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
 const ACESTEP_API_URL = (process.env.ACESTEP_API_URL || "").replace(/\/$/, "");
@@ -76,18 +77,34 @@ function createDjBrief(topic) {
   if (/calm|study|focus|relax/.test(t)) return {mood:"calm focused and warm",genre:"ambient lo-fi electronic",bpm:88,key:"C major",instruments:"soft keys, mellow bass, brushed percussion, airy pads"};
   return {mood:"energetic positive and modern",genre:"instrumental electronic pop",bpm:118,key:"G major",instruments:"punchy drums, melodic synths, warm bass, subtle piano"};
 }
+function isAudioReference(candidate) {
+  if (typeof candidate !== "string" || !candidate.trim()) return false;
+  const value = candidate.trim();
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return /\.(mp3|wav|flac|ogg|m4a|aac|opus)(?:$|[?#])/i.test(url.pathname + url.search) ||
+        /\/gradio_api\/file=|\/file=/i.test(url.pathname);
+    } catch { return false; }
+  }
+  return /^\/tmp\/gradio\/.+\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i.test(value) ||
+    /^\/gradio_api\/file=.+\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i.test(value);
+}
 function findAudioPath(value) {
   if (!value) return null;
-  if (typeof value === "string") return value;
+  // Gradio audio outputs may be URL strings or FileData objects. Never treat
+  // arbitrary prompt/description text as a path: that caused HTTP 403 on
+  // strings such as "Fill the audio semantic mask...".
+  if (typeof value === "string") return isAudioReference(value) ? value.trim() : null;
   if (Array.isArray(value)) {
     for (const item of value) { const found=findAudioPath(item); if(found) return found; }
     return null;
   }
   if (typeof value === "object") {
     for (const key of ["first_audio_path","audio_path","audio_url","url","path"]) {
-      if (typeof value[key] === "string" && value[key]) return value[key];
+      if (isAudioReference(value[key])) return value[key].trim();
     }
-    if (Array.isArray(value.audio_paths) && value.audio_paths.length) return findAudioPath(value.audio_paths[0]);
+    if (Array.isArray(value.audio_paths) && value.audio_paths.length) return findAudioPath(value.audio_paths);
     for (const item of Object.values(value)) { const found=findAudioPath(item); if(found) return found; }
   }
   return null;
@@ -287,6 +304,87 @@ async function sendTelegramVideo(chatId, file, caption) {
   if (!response.ok || !result.ok) throw new Error("HQ Bot video delivery failed: " + (result.error || response.status));
   return result.message || {};
 }
+async function sendTelegramAudio(chatId, file, caption) {
+  if (!HQ_MEDIA_UPLOAD_URL) throw new Error("HQ_MEDIA_UPLOAD_URL is not configured");
+  if (!RENDER_SECRET) throw new Error("RENDER_WORKER_SECRET is not configured");
+  const audio = await fs.readFile(file);
+  if (audio.length > 10 * 1024 * 1024) throw new Error("MP3 exceeds the secure 10 MB relay limit");
+  const response = await fetch(HQ_MEDIA_UPLOAD_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "audio/mpeg",
+      "x-media-type": "audio",
+      "x-render-secret": RENDER_SECRET,
+      "x-telegram-chat-id": String(chatId),
+      "x-audio-caption-base64": Buffer.from(caption || "", "utf8").toString("base64url")
+    },
+    body: audio,
+    signal: AbortSignal.timeout(30000)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok || !result.message?.fileId) throw new Error("HQ Bot MP3 delivery failed: " + (result.error || response.status));
+  return result.message;
+}
+async function downloadTelegramAudio(fileId, dir) {
+  if (!HQ_MEDIA_DOWNLOAD_URL || !RENDER_SECRET) throw new Error("HQ Bot audio download relay is not configured");
+  const response = await fetch(HQ_MEDIA_DOWNLOAD_URL, {
+    method: "POST",
+    headers: { "x-render-secret": RENDER_SECRET, "x-telegram-file-id": String(fileId) },
+    signal: AbortSignal.timeout(35000)
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error("HQ Bot audio retrieval failed: HTTP " + response.status + " " + detail);
+  }
+  const audio = Buffer.from(await response.arrayBuffer());
+  if (!audio.length || audio.length > 10 * 1024 * 1024) throw new Error("Retrieved MP3 is empty or exceeds 10 MB");
+  const file = path.join(dir, "staged-ai-dj.mp3");
+  await fs.writeFile(file, audio);
+  return file;
+}
+async function createMusicStage(body) {
+  const chatId = body.telegramChatId;
+  if (!chatId) throw new Error("telegramChatId is required");
+  const prompt = String(body.prompt || "Rapsometeddy original instrumental").trim().slice(0, 3000);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rapsometeddy-music-"));
+  try {
+    const music = await generateInstrumental(dir, prompt);
+    if (!music.file) throw new Error(music.reason || "AI DJ did not return an MP3");
+    const stat = await fs.stat(music.file);
+    if (!stat.size) throw new Error("AI DJ produced an empty MP3");
+    const sent = await sendTelegramAudio(chatId, music.file, "🎵 Rapsometeddy AI DJ instrumental · " + (music.genre || "original soundtrack") + "\nReply to this MP3 with /video <topic> to add it to your video.");
+    return {ok:true,status:"music-sent",media:"mp3",audioBytes:stat.size,audioFileId:sent.fileId,telegramMessageId:sent.messageId || null,genre:music.genre || null,bpm:music.bpm || null};
+  } finally {
+    await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
+  }
+}
+async function createVideoStage(body) {
+  const chatId = body.telegramChatId;
+  const audioFileId = body.audioFileId;
+  if (!chatId) throw new Error("telegramChatId is required");
+  if (!audioFileId) throw new Error("Reply to the generated MP3 with /video <topic> so the bot can attach that soundtrack");
+  const prompt = String(body.prompt || "Create a cinematic Rapsometeddy AI, tech and entrepreneurship visual.").trim().slice(0, 3000);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rapsometeddy-video-"));
+  const images = [];
+  try {
+    const audioFile = await downloadTelegramAudio(audioFileId, dir);
+    for (let start=0; start<SCENE_COUNT; start+=3) {
+      const batch = await Promise.all(Array.from({length:Math.min(3,SCENE_COUNT-start)}, async (_,offset) => {
+        const i = start + offset;
+        const file = path.join(dir, "scene-" + (i+1) + ".png");
+        const scenePrompt = prompt + ". Scene " + (i+1) + " of " + SCENE_COUNT + ". Vertical 9:16 social-media visual, polished Rapsometeddy visual identity, consistent characters and art direction, no readable text.";
+        const bytes = await downloadScene(scenePrompt,file);
+        return {file,bytes};
+      }));
+      images.push(...batch);
+    }
+    const video = await createVideo(dir, images, audioFile);
+    const sent = await sendTelegramVideo(chatId, video.file, "🎬 Rapsometeddy final video · 7 scenes · " + VIDEO_SECONDS + " seconds · AI DJ soundtrack");
+    return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,audioStatus:"generated",telegramMessageId:sent.messageId || null,telegramFileId:sent.fileId || null};
+  } finally {
+    await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
+  }
+}
 async function render(body) {
   const prompt = String(body.prompt || "Create a Rapsometeddy AI, tech and entrepreneurship visual.").trim().slice(0,3000);
   const chatId = body.telegramChatId;
@@ -322,11 +420,11 @@ async function render(body) {
   }
 }
 const server = http.createServer(async (req,res) => {
-  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDjConfigured:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
-  if (req.method!=="POST" || req.url!=="/render") return json(res,404,{ok:false,error:"Not found"});
+  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),hqAudioRelay:Boolean(HQ_MEDIA_DOWNLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDjConfigured:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
+  if (req.method!=="POST" || !["/render","/music","/video"].includes(req.url)) return json(res,404,{ok:false,error:"Not found"});
   if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
   if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
-  try { const body=await readBody(req); return json(res,200,await render(body)); }
+  try { const body=await readBody(req); const result=req.url==="/music" ? await createMusicStage(body) : req.url==="/video" ? await createVideoStage(body) : await render(body); return json(res,200,result); }
   catch(e) { console.error("[RENDERER]",e); return json(res,500,{ok:false,error:String(e?.message || e),code:e?.code || null}); }
 });
 server.listen(PORT,"0.0.0.0",()=>console.log("[RENDERER] MP4 renderer listening on "+PORT));

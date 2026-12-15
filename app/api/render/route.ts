@@ -27,7 +27,9 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const result = await renderContent({
       prompt: String(body.prompt || "Create a short motivational tech/business video for Rapsometeddy"),
-      telegramChatId: body.telegramChatId ?? body.chatId
+      telegramChatId: body.telegramChatId ?? body.chatId,
+      action: body.action === "music" || body.action === "video" ? body.action : "render",
+      audioFileId: typeof body.audioFileId === "string" ? body.audioFileId : undefined
     });
     return NextResponse.json({ ok: true, elapsedMs: Date.now()-startedAt, ...result });
   } catch (error) {

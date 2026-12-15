@@ -2,15 +2,15 @@
 
 ## Media pipeline
 
-Telegram → Vercel API → renderer service → 7 generated scene images + AI DJ instrumental → FFmpeg MP4 mix → Telegram video draft.
+Telegram → HQ Bot → AI DJ MP3 stage → Telegram audio file → 7 generated scenes → FFmpeg audio/video merge → Telegram MP4 draft.
 
-The renderer can create a 21-second vertical MP4 from seven generated still scenes. An optional ACE-Step 1.5 adapter supports either a self-hosted REST API or the official Hugging Face ZeroGPU Gradio Space, then FFmpeg mixes the original instrumental under the video with a low music level and fade-in/fade-out. If no ACE-Step endpoint is configured or generation fails, the video still completes silently and the returned audioStatus explains why. The bot token stays in HQ Bot. Captions/subtitles and a public media URL for Buffer remain separate work.
+The renderer supports three independent actions: `POST /music` generates an original instrumental MP3 and sends it to Telegram; `POST /video` takes the Telegram audio `file_id`, generates seven still scenes, retrieves the MP3 through the authenticated HQ Bot relay, and merges both with FFmpeg into a 21-second vertical MP4; `POST /render` remains available as the legacy all-in-one flow. This means an MP3 can be generated and kept even if video production later fails. The Telegram bot token stays only in HQ Bot. Captions/subtitles and a public media URL for Buffer remain separate work.
 
 The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error is returned with its error message; it is not silently reported as a successful video.
 
 ### Environment
 
-- `HQ_MEDIA_UPLOAD_URL` — authenticated HQ Bot endpoint that sends the finished MP4 to the requesting Telegram chat. The Telegram bot token remains stored only in HQ Bot.
+- `HQ_MEDIA_UPLOAD_URL` — authenticated HQ Bot endpoint that sends the MP3 or finished MP4 to the requesting Telegram chat. The Telegram bot token remains stored only in HQ Bot.\n- `HQ_MEDIA_DOWNLOAD_URL` — optional authenticated HQ Bot endpoint used to retrieve a previously delivered Telegram MP3 by `file_id`; defaults to the matching `/api/media-download` route.
 - `POLLINATIONS_API_KEY` — optional if the image endpoint/account requires it.
 - `ACESTEP_API_URL` — base URL of a separately hosted ACE-Step 1.5 REST API service (must expose /release_task, /query_result, and /v1/audio). Vercel does not host the music model itself.
 - `ACESTEP_API_KEY` — optional bearer key if the ACE-Step service has API authentication enabled. Keep it server-side as a sensitive environment variable.
@@ -19,7 +19,7 @@ The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error
 
 ### Runtime constraints
 
-The API route has a 60-second maximum duration and currently allows up to 58 seconds for the renderer request. Seven scene requests are generated in small parallel batches, while music generation runs concurrently. Hugging Face queue waiting is bounded to 42 seconds to fit the existing 60-second API request window. Provider delays or Telegram upload delays can still cause a timeout. This is a prototype, not an unlimited background queue.
+The API route has a 60-second maximum duration. Each stage is a separate request; Hugging Face generation and scene providers can still time out or be rate-limited. Telegram acts as the temporary hand-off store for the MP3, so the audio survives between separate Vercel requests without requiring the inactive Supabase project. This is a prototype, not an unlimited background queue.
 
 ### Endpoints
 
@@ -35,6 +35,6 @@ Do not put bot tokens or other secrets in request bodies, browser code, or publi
 
 ### AI DJ / Producer
 
-The soundtrack director selects an instrumental brief from the video topic (cinematic fantasy, melodic deep house, ambient lo-fi, or modern electronic pop), with a target tempo and key. ACE-Step 1.5 is called through the official Hugging Face Gradio queue API in instrumental-only mode for a 21-second WAV. The adapter discovers the published `/lambda_5` schema at runtime, submits to the queue, reads the completed result, downloads the generated audio, and FFmpeg mixes it at 22% volume with short fades before AAC encoding.
+The soundtrack director selects an instrumental brief from the topic (cinematic fantasy, melodic deep house, ambient lo-fi, or modern electronic pop), with a target tempo and key. ACE-Step 1.5 is called through the official Hugging Face Gradio queue API in instrumental-only mode. The `/music` action sends the generated MP3 to Telegram. To create the final video, reply directly to that MP3 in Telegram with `/video <topic>`; HQ Bot passes the Telegram file ID to the renderer, which retrieves it through the authenticated media-download relay and FFmpeg mixes it into the MP4.
 
-**Important deployment dependency:** `HF_TOKEN` must be configured in Vercel before the Hugging Face adapter can generate music. Hugging Face documents a 5-minute daily ZeroGPU allowance for free accounts; queue availability and generation speed are not guaranteed. The renderer preserves the silent-video fallback if the Space is unavailable or the quota is exhausted. No paid music API is used by this adapter.
+**Important deployment dependency:** `HF_TOKEN` must be configured in Vercel before the Hugging Face adapter can generate music. Hugging Face documents a 5-minute daily ZeroGPU allowance for free accounts; queue availability and generation speed are not guaranteed. If the Space is unavailable or the quota is exhausted, the MP3 stage reports a failure and does not claim an audio file was created. The video stage can be retried independently when a valid MP3 is available. No paid music API is used by this adapter.
