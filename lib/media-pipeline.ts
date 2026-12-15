@@ -26,8 +26,9 @@ export async function renderContent(input:RenderInput) {
       stages[0]={stage:"renderer-dispatch",status:"failed",error:{stage:"renderer",message:result?.error || raw.slice(0,1500) || "Renderer returned an error",code:result?.code || null}};
       throw err("renderer",result?.error || raw.slice(0,1500) || "Renderer returned an error",{status:response.status,workerUrl:String(url),traceId});
     }
-    stages[0]={stage:"renderer-dispatch",status:"ok",renderer:"mp4",sceneCount:result.sceneCount || 0,durationSeconds:result.durationSeconds || 0,videoBytes:result.videoBytes || 0,telegramMessageId:result.telegramMessageId || null,telegramFileId:result.telegramFileId || null};
-    return {ok:true,traceId,status:"video-sent",message:"A rendered MP4 video draft was sent to Telegram.",stages,media:"mp4"};
+    stages[0]={stage:"renderer-dispatch",status:"ok",renderer:"mp4",sceneCount:result.sceneCount || 0,durationSeconds:result.durationSeconds || 0,videoBytes:result.videoBytes || 0,audioStatus:result.audioStatus || "unknown",audioGenre:result.audioGenre || null,audioBpm:result.audioBpm || null,telegramMessageId:result.telegramMessageId || null,telegramFileId:result.telegramFileId || null};
+    const hasMusic = result.audioStatus === "generated";
+    return {ok:true,traceId,status:"video-sent",audioStatus:result.audioStatus || "unknown",audioGenre:result.audioGenre || null,message:hasMusic ? "A rendered MP4 video draft with an original AI DJ instrumental was sent to Telegram." : "A rendered MP4 video draft was sent to Telegram; its AI soundtrack is pending configuration or generation.",stages,media:"mp4"};
   } catch(e:any) {
     console.error("[MEDIA_PIPELINE]",JSON.stringify({traceId,stage:e.stage || "renderer",message:e.message,details:e.details,stages}));
     throw e;
