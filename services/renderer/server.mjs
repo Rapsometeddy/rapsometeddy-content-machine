@@ -136,7 +136,7 @@ async function generateFromHuggingFace(dir, topic, brief) {
   const audioPath = findAudioPath(job.result);
   if (!audioPath) throw new Error("ACE-Step completed but returned no audio path");
   let audioUrl;
-  if (/^https?:\\/\\//i.test(audioPath)) audioUrl = new URL(audioPath);
+  if (audioPath.startsWith("http://") || audioPath.startsWith("https://")) audioUrl = new URL(audioPath);
   else if (audioPath.startsWith("/v1/audio")) audioUrl = new URL(audioPath,HF_SPACE_URL);
   else {
     audioUrl = new URL("/v1/audio",HF_SPACE_URL);
