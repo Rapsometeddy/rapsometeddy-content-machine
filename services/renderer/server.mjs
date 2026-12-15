@@ -352,7 +352,7 @@ async function createMusicStage(body) {
     if (!music.file) throw new Error(music.reason || "AI DJ did not return an MP3");
     const stat = await fs.stat(music.file);
     if (!stat.size) throw new Error("AI DJ produced an empty MP3");
-    const sent = await sendTelegramAudio(chatId, music.file, "🎵 Rapsometeddy AI DJ instrumental · " + (music.genre || "original soundtrack") + "\\nReply to this MP3 with /video <topic> to add it to your video.");
+    const sent = await sendTelegramAudio(chatId, music.file, "🎵 Rapsometeddy AI DJ instrumental · " + (music.genre || "original soundtrack") + "\nReply to this MP3 with /video <topic> to add it to your video.");
     return {ok:true,status:"music-sent",media:"mp3",audioBytes:stat.size,audioFileId:sent.fileId,telegramMessageId:sent.messageId || null,genre:music.genre || null,bpm:music.bpm || null};
   } finally {
     await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
