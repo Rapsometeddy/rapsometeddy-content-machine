@@ -76,18 +76,34 @@ function createDjBrief(topic) {
   if (/calm|study|focus|relax/.test(t)) return {mood:"calm focused and warm",genre:"ambient lo-fi electronic",bpm:88,key:"C major",instruments:"soft keys, mellow bass, brushed percussion, airy pads"};
   return {mood:"energetic positive and modern",genre:"instrumental electronic pop",bpm:118,key:"G major",instruments:"punchy drums, melodic synths, warm bass, subtle piano"};
 }
+function isAudioReference(candidate) {
+  if (typeof candidate !== "string" || !candidate.trim()) return false;
+  const value = candidate.trim();
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return /\.(mp3|wav|flac|ogg|m4a|aac|opus)(?:$|[?#])/i.test(url.pathname + url.search) ||
+        /\/gradio_api\/file=|\/file=/i.test(url.pathname);
+    } catch { return false; }
+  }
+  return /^\/tmp\/gradio\/.+\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i.test(value) ||
+    /^\/gradio_api\/file=.+\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i.test(value);
+}
 function findAudioPath(value) {
   if (!value) return null;
-  if (typeof value === "string") return value;
+  // Gradio audio outputs may be URL strings or FileData objects. Never treat
+  // arbitrary prompt/description text as a path: that caused HTTP 403 on
+  // strings such as "Fill the audio semantic mask...".
+  if (typeof value === "string") return isAudioReference(value) ? value.trim() : null;
   if (Array.isArray(value)) {
     for (const item of value) { const found=findAudioPath(item); if(found) return found; }
     return null;
   }
   if (typeof value === "object") {
     for (const key of ["first_audio_path","audio_path","audio_url","url","path"]) {
-      if (typeof value[key] === "string" && value[key]) return value[key];
+      if (isAudioReference(value[key])) return value[key].trim();
     }
-    if (Array.isArray(value.audio_paths) && value.audio_paths.length) return findAudioPath(value.audio_paths[0]);
+    if (Array.isArray(value.audio_paths) && value.audio_paths.length) return findAudioPath(value.audio_paths);
     for (const item of Object.values(value)) { const found=findAudioPath(item); if(found) return found; }
   }
   return null;
