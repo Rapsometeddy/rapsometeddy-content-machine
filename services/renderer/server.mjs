@@ -11,7 +11,7 @@ const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POL
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
 const ACESTEP_API_URL = (process.env.ACESTEP_API_URL || "").replace(/\/$/, "");
 const ACESTEP_API_KEY = process.env.ACESTEP_API_KEY || "";
-const HF_SPACE_URL = (process.env.HF_SPACE_URL || "https://ace-step-v1-5.hf.space").replace(/\/$/, "");
+const HF_SPACE_URL = (process.env.HF_SPACE_URL || "https://ace-music-ace-step-v1-5.hf.space").replace(/\/$/, "");
 const HF_TOKEN = process.env.HF_TOKEN || "";
 const HF_API_NAME = process.env.HF_API_NAME || "/lambda_5";
 const FFMPEG_PATH = process.env.FFMPEG_PATH || "/usr/bin/ffmpeg";
@@ -262,6 +262,10 @@ async function render(body) {
       images.push(...batch);
     }
     const music = await musicPromise;
+    // If AI DJ is configured, never deliver a silent file while claiming the requested soundtrack is pending.
+    if ((HF_TOKEN || ACESTEP_API_URL) && !music.file) {
+      throw new Error("AI soundtrack generation failed; video was not sent without the requested music: " + String(music.reason || "No audio file returned").slice(0,300));
+    }
     const video = await createVideo(dir,images,music.file);
     const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds" + (music.file ? " · original AI DJ instrumental" : " · soundtrack pending"));
     return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,audioStatus:music.status,audioGenre:music.genre || null,audioBpm:music.bpm || null,audioReason:music.reason || null,telegramMessageId:sent.messageId || null,telegramFileId:sent.fileId || null};
@@ -270,7 +274,7 @@ async function render(body) {
   }
 }
 const server = http.createServer(async (req,res) => {
-  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDj:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
+  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDjConfigured:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
   if (req.method!=="POST" || req.url!=="/render") return json(res,404,{ok:false,error:"Not found"});
   if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
   if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
