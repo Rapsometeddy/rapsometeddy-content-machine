@@ -11,7 +11,7 @@ const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POL
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
 const ACESTEP_API_URL = (process.env.ACESTEP_API_URL || "").replace(/\/$/, "");
 const ACESTEP_API_KEY = process.env.ACESTEP_API_KEY || "";
-const HF_SPACE_URL = (process.env.HF_SPACE_URL || "https://ace-music-ace-step-v1-5.hf.space").replace(/\/$/, "");
+const HF_SPACE_URL = (process.env.HF_SPACE_URL || "https://ace-step-v1-5.hf.space").replace(/\/$/, "");
 const HF_TOKEN = process.env.HF_TOKEN || "";
 const HF_API_NAME = process.env.HF_API_NAME || "/lambda_5";
 const FFMPEG_PATH = process.env.FFMPEG_PATH || "/usr/bin/ffmpeg";
@@ -76,91 +76,79 @@ function createDjBrief(topic) {
   if (/calm|study|focus|relax/.test(t)) return {mood:"calm focused and warm",genre:"ambient lo-fi electronic",bpm:88,key:"C major",instruments:"soft keys, mellow bass, brushed percussion, airy pads"};
   return {mood:"energetic positive and modern",genre:"instrumental electronic pop",bpm:118,key:"G major",instruments:"punchy drums, melodic synths, warm bass, subtle piano"};
 }
-function findAudioFile(value) {
+function findAudioPath(value) {
   if (!value) return null;
+  if (typeof value === "string") return value;
   if (Array.isArray(value)) {
-    for (const item of value) { const found=findAudioFile(item); if(found) return found; }
+    for (const item of value) { const found=findAudioPath(item); if(found) return found; }
     return null;
   }
   if (typeof value === "object") {
-    if (typeof value.url === "string" || typeof value.path === "string") return value;
-    for (const item of Object.values(value)) { const found=findAudioFile(item); if(found) return found; }
+    for (const key of ["first_audio_path","audio_path","audio_url","url","path"]) {
+      if (typeof value[key] === "string" && value[key]) return value[key];
+    }
+    if (Array.isArray(value.audio_paths) && value.audio_paths.length) return findAudioPath(value.audio_paths[0]);
+    for (const item of Object.values(value)) { const found=findAudioPath(item); if(found) return found; }
   }
   return null;
 }
 async function generateFromHuggingFace(dir, topic, brief) {
-  if (!HF_TOKEN) return {file:null,status:"not-configured",reason:"HF_TOKEN is required for the ACE-Step ZeroGPU Space"};
-  const headers={"X-HF-Authorization":"Bearer "+HF_TOKEN,accept:"application/json"};
-  const infoResponse=await fetch(HF_SPACE_URL+"/gradio_api/info",{headers,signal:AbortSignal.timeout(12_000)});
-  if(!infoResponse.ok) throw new Error("ACE-Step Space API discovery failed: HTTP "+infoResponse.status);
-  const info=await infoResponse.json();
-  const endpoint=info.named_endpoints?.[HF_API_NAME] || info.named_endpoints?.[HF_API_NAME.replace(/^\//,"")];
-  if(!endpoint || !Array.isArray(endpoint.parameters)) throw new Error("ACE-Step Space does not expose the configured API endpoint "+HF_API_NAME);
-  const configResponse=await fetch(HF_SPACE_URL+"/config",{headers,signal:AbortSignal.timeout(12_000)});
-  if(!configResponse.ok) throw new Error("ACE-Step Space config lookup failed: HTTP "+configResponse.status);
-  const config=await configResponse.json();
-  const apiName=HF_API_NAME.replace(/^\//,"");
-  const dependency=(config.dependencies||[]).find(x=>x.api_name===apiName || x.api_name==="/"+apiName);
-  if(!dependency || typeof dependency.id!=="number") throw new Error("ACE-Step Space endpoint function index was not found");
-  const description="Original instrumental soundtrack only, no vocals or speech. "+brief.genre+", "+brief.mood+". Instruments: "+brief.instruments+". Polished mix, memorable melodic hook, clean intro and outro. Video topic: "+topic.slice(0,400);
-  const data=endpoint.parameters.map(parameter=>{
-    const name=String(parameter.parameter_name||parameter.label||"").toLowerCase();
-    if(/lyrics/.test(name)) return "[instrumental]";
-    if(/prompt|description|caption|tags|style/.test(name)) return description;
-    if(/duration|length|seconds/.test(name)) return VIDEO_SECONDS;
-    if(/bpm|tempo/.test(name)) return brief.bpm;
-    if(/key|scale/.test(name)) return brief.key;
-    if(/seed/.test(name)) return -1;
-    if(parameter.parameter_has_default) return parameter.parameter_default;
-    if(parameter.parameter_type?.type==="string") return "";
-    if(parameter.parameter_type?.type==="number") return 0;
-    if(parameter.parameter_type?.type==="boolean") return false;
-    throw new Error("Unsupported required ACE-Step parameter: "+(parameter.parameter_name||parameter.label||"unnamed"));
+  if (!HF_TOKEN) return {file:null,status:"not-configured",reason:"HF_TOKEN is required for the ACE-Step Space"};
+  const headers = {authorization:"Bearer "+HF_TOKEN,accept:"application/json"};
+  const description = "Original instrumental soundtrack only, no vocals or speech. "+brief.genre+", "+brief.mood+". Instruments: "+brief.instruments+". Polished mix, memorable melodic hook, clean intro and outro. Video topic: "+topic.slice(0,400);
+  const submit = await fetch(HF_SPACE_URL+"/v1/music/generate",{
+    method:"POST",
+    headers:{...headers,"content-type":"application/json"},
+    body:JSON.stringify({
+      caption:description,
+      lyrics:"[Instrumental]",
+      thinking:true,
+      vocal_language:"unknown",
+      audio_duration:VIDEO_SECONDS,
+      audio_format:"mp3",
+      task_type:"text2music",
+      model:"acestep-v15-turbo",
+      inference_steps:8,
+      batch_size:1,
+      bpm:brief.bpm,
+      key_scale:brief.key,
+      use_random_seed:true
+    }),
+    signal:AbortSignal.timeout(20_000)
   });
-  const sessionHash=crypto.randomUUID();
-  const joined=await fetch(HF_SPACE_URL+"/gradio_api/queue/join",{
-    method:"POST",headers:{...headers,"content-type":"application/json"},
-    body:JSON.stringify({data,fn_index:dependency.id,session_hash:sessionHash}),
-    signal:AbortSignal.timeout(15_000)
-  });
-  if(!joined.ok) throw new Error("ACE-Step queue request failed: HTTP "+joined.status);
-  const queue=await joined.json();
-  if(queue.error) throw new Error("ACE-Step queue rejected the request: "+queue.error);
-  const stream=await fetch(HF_SPACE_URL+"/gradio_api/queue/data?session_hash="+encodeURIComponent(sessionHash),{
-    headers:{...headers,accept:"text/event-stream"},signal:AbortSignal.timeout(42_000)
-  });
-  if(!stream.ok || !stream.body) throw new Error("ACE-Step queue stream failed: HTTP "+stream.status);
-  const reader=stream.body.getReader();
-  const decoder=new TextDecoder();
-  let buffer="",result=null,failed=null;
-  while(true){
-    const {done,value}=await reader.read();
-    if(done) break;
-    buffer+=decoder.decode(value,{stream:true});
-    const blocks=buffer.split("\n\n"); buffer=blocks.pop()||"";
-    for(const block of blocks){
-      const event=(block.match(/^event:\s*(.+)$/m)||[])[1]||"";
-      const raw=(block.match(/^data:\s*(.+)$/m)||[])[1];
-      if(!raw) continue;
-      let parsed; try{parsed=JSON.parse(raw)}catch{continue}
-      if(event==="complete"){result=parsed;break}
-      if(event==="error" || parsed?.success===false){failed=parsed;break}
-    }
-    if(result || failed) break;
+  const submitted = await submit.json().catch(()=>({}));
+  if (!submit.ok || !submitted.job_id) {
+    const detail = submitted.detail || submitted.error || submitted.message || ("HTTP "+submit.status);
+    throw new Error("ACE-Step task submission failed: "+String(detail).slice(0,350));
   }
-  try{await reader.cancel()}catch{}
-  if(failed) throw new Error("ACE-Step generation failed: "+JSON.stringify(failed).slice(0,300));
-  if(!result) throw new Error("ACE-Step generation timed out or returned no completed result");
-  const audioRef=findAudioFile(result);
-  if(!audioRef) throw new Error("ACE-Step completed but returned no downloadable audio file");
-  const audioUrl=audioRef.url ? new URL(audioRef.url,HF_SPACE_URL) : new URL("/gradio_api/file="+encodeURIComponent(audioRef.path),HF_SPACE_URL);
-  const audioResponse=await fetch(audioUrl,{headers:{"X-HF-Authorization":"Bearer "+HF_TOKEN},signal:AbortSignal.timeout(15_000)});
-  if(!audioResponse.ok) throw new Error("ACE-Step audio download failed: HTTP "+audioResponse.status);
-  const audio=Buffer.from(await audioResponse.arrayBuffer());
-  if(!audio.length || audio.length>30*1024*1024) throw new Error("Generated soundtrack is empty or exceeds 30 MB");
-  const audioFile=path.join(dir,"ai-dj-instrumental.wav");
+  let job = null;
+  for (let i=0;i<24;i++) {
+    await new Promise(resolve=>setTimeout(resolve,1800));
+    const poll = await fetch(HF_SPACE_URL+"/v1/jobs/"+encodeURIComponent(submitted.job_id),{
+      headers,signal:AbortSignal.timeout(12_000)
+    });
+    job = await poll.json().catch(()=>({}));
+    if (!poll.ok) throw new Error("ACE-Step job status failed: HTTP "+poll.status);
+    if (job.status==="succeeded") break;
+    if (job.status==="failed") throw new Error("ACE-Step generation failed: "+String(job.error || "unknown error").slice(0,350));
+  }
+  if (job?.status!=="succeeded") throw new Error("ACE-Step music generation is still "+String(job?.status || "pending")+" after 43 seconds");
+  const audioPath = findAudioPath(job.result);
+  if (!audioPath) throw new Error("ACE-Step completed but returned no audio path");
+  let audioUrl;
+  if (/^https?:\\/\\//i.test(audioPath)) audioUrl = new URL(audioPath);
+  else if (audioPath.startsWith("/v1/audio")) audioUrl = new URL(audioPath,HF_SPACE_URL);
+  else {
+    audioUrl = new URL("/v1/audio",HF_SPACE_URL);
+    audioUrl.searchParams.set("path",audioPath);
+  }
+  const audioResponse = await fetch(audioUrl,{headers,signal:AbortSignal.timeout(20_000)});
+  if (!audioResponse.ok) throw new Error("ACE-Step audio download failed: HTTP "+audioResponse.status);
+  const audio = Buffer.from(await audioResponse.arrayBuffer());
+  if (!audio.length || audio.length>30*1024*1024) throw new Error("Generated soundtrack is empty or exceeds 30 MB");
+  const audioFile = path.join(dir,"ai-dj-instrumental.mp3");
   await fs.writeFile(audioFile,audio);
-  return {file:audioFile,status:"generated",genre:brief.genre,bpm:brief.bpm,model:"ACE-Step 1.5 · Hugging Face ZeroGPU"};
+  return {file:audioFile,status:"generated",genre:brief.genre,bpm:brief.bpm,model:"ACE-Step 1.5 · Hugging Face"};
 }
 async function generateInstrumental(dir, topic) {
   const brief=createDjBrief(topic);
