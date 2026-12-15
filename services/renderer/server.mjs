@@ -94,7 +94,9 @@ function findAudioPath(value) {
 }
 async function generateFromHuggingFace(dir, topic, brief) {
   if (!HF_TOKEN) return {file:null,status:"not-configured",reason:"HF_TOKEN is required for the ACE-Step Space"};
-  const headers = {authorization:"Bearer "+HF_TOKEN,accept:"application/json"};
+  // Hugging Face Spaces/ZeroGPU expects X-HF-Authorization. The Gradio
+  // client uses this header so the token is applied to the Space and its quota.
+  const headers = {"x-hf-authorization":"Bearer "+HF_TOKEN,accept:"application/json"};
   const description = "Original instrumental soundtrack only, no vocals or speech. "+brief.genre+", "+brief.mood+". Instruments: "+brief.instruments+". Polished mix, memorable melodic hook, clean intro and outro. Video topic: "+topic.slice(0,400);
 
   // The hosted HF Space is a Gradio app. Its standalone /v1/music/generate
@@ -168,8 +170,28 @@ async function generateFromHuggingFace(dir, topic, brief) {
   if (audioPath.startsWith("http://") || audioPath.startsWith("https://")) audioUrl = new URL(audioPath);
   else if (audioPath.startsWith("/")) audioUrl = new URL(audioPath,HF_SPACE_URL);
   else audioUrl = new URL("/gradio_api/file="+audioPath.replace(/^\/+/,""),HF_SPACE_URL);
-  const audioResponse = await fetch(audioUrl,{headers,signal:AbortSignal.timeout(30_000)});
-  if (!audioResponse.ok) throw new Error("ACE-Step audio download failed: HTTP "+audioResponse.status);
+  // File outputs may be served by a separate signed CDN host. Never forward
+  // the Hugging Face token to a different origin; only authenticate requests
+  // to the Space itself. If a signed URL expires/is denied, retry the Space's
+  // own Gradio file route using the returned local path when available.
+  const spaceOrigin = new URL(HF_SPACE_URL).origin;
+  const downloadHeaders = audioUrl.origin === spaceOrigin
+    ? {"x-hf-authorization":"Bearer "+HF_TOKEN}
+    : {};
+  let audioResponse = await fetch(audioUrl,{headers:downloadHeaders,signal:AbortSignal.timeout(30_000)});
+  if (!audioResponse.ok && audioResponse.status === 403 && !audioUrl.pathname.includes("/gradio_api/file=")) {
+    const pathValue = typeof resultData === "string" ? resultData : JSON.stringify(resultData);
+    const match = pathValue.match(/\\/tmp\\/gradio\\/[^"\\s]+/);
+    if (match) {
+      const fallbackUrl = new URL("/gradio_api/file="+match[0],HF_SPACE_URL);
+      audioResponse = await fetch(fallbackUrl,{headers:{"x-hf-authorization":"Bearer "+HF_TOKEN},signal:AbortSignal.timeout(30_000)});
+    }
+  }
+  if (!audioResponse.ok) {
+    const detail = (await audioResponse.text()).slice(0,500);
+    console.error("[AI_DJ_AUDIO_DOWNLOAD]",JSON.stringify({status:audioResponse.status,host:audioUrl.host,path:audioUrl.pathname.slice(0,180),detail}));
+    throw new Error("ACE-Step audio download failed: HTTP "+audioResponse.status+" from "+audioUrl.host+": "+detail);
+  }
   const audio = Buffer.from(await audioResponse.arrayBuffer());
   if (!audio.length || audio.length>30*1024*1024) throw new Error("Generated soundtrack is empty or exceeds 30 MB");
   const audioFile = path.join(dir,"ai-dj-instrumental.mp3");
