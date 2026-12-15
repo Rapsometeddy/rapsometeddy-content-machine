@@ -96,63 +96,85 @@ async function generateFromHuggingFace(dir, topic, brief) {
   if (!HF_TOKEN) return {file:null,status:"not-configured",reason:"HF_TOKEN is required for the ACE-Step Space"};
   const headers = {authorization:"Bearer "+HF_TOKEN,accept:"application/json"};
   const description = "Original instrumental soundtrack only, no vocals or speech. "+brief.genre+", "+brief.mood+". Instruments: "+brief.instruments+". Polished mix, memorable melodic hook, clean intro and outro. Video topic: "+topic.slice(0,400);
-  const submit = await fetch(HF_SPACE_URL+"/v1/music/generate",{
+
+  // The hosted HF Space is a Gradio app. Its standalone /v1/music/generate
+  // API belongs to the self-hosted API server and returns HTTP 405 on this Space.
+  // Discover the live Gradio parameter schema before building the positional payload.
+  const infoResponse = await fetch(HF_SPACE_URL+"/gradio_api/info", {
+    headers, signal:AbortSignal.timeout(15_000)
+  });
+  const infoText = await infoResponse.text();
+  let info = {};
+  try { info = infoText ? JSON.parse(infoText) : {}; } catch { throw new Error("ACE-Step Gradio API schema was not valid JSON (HTTP "+infoResponse.status+")"); }
+  if (!infoResponse.ok) throw new Error("ACE-Step Gradio API schema failed: HTTP "+infoResponse.status+" "+String(info.detail || infoText).slice(0,500));
+
+  const endpoint = info.named_endpoints?.[HF_API_NAME] || info.named_endpoints?.[HF_API_NAME.replace(/^\//,"")];
+  if (!endpoint || !Array.isArray(endpoint.parameters)) {
+    const available = Object.keys(info.named_endpoints || {}).join(", ") || "none listed";
+    throw new Error("ACE-Step Gradio endpoint "+HF_API_NAME+" not found. Available endpoints: "+available.slice(0,700));
+  }
+  const normalize = value => String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");
+  const values = endpoint.parameters.map(parameter => {
+    const key = normalize(parameter.parameter_name || parameter.label);
+    const label = normalize(parameter.label);
+    const name = key || label;
+    let value = parameter.parameter_default ?? null;
+    if (["caption","captions","prompt","description","samplequery","tags","musicprompt"].includes(name) || ["caption","captions","prompt","description"].includes(label)) value = description;
+    else if (name.includes("lyrics")) value = "[instrumental]";
+    else if (name.includes("duration")) value = VIDEO_SECONDS;
+    else if (name === "bpm") value = brief.bpm;
+    else if (name.includes("keyscale") || name === "key") value = brief.key;
+    else if (name.includes("language")) value = "unknown";
+    else if (name.includes("batchsize")) value = 1;
+    else if (name.includes("inferencesteps") || name === "inferstep" || name === "steps") value = 8;
+    else if (name.includes("guidancescale")) value = 3;
+    else if (name.includes("instrumental")) value = true;
+    else if (name.includes("think") || name.includes("autogen")) value = false;
+    else if (name.includes("randomseed")) value = true;
+    else if (name.includes("audioformat") || name === "format") value = "mp3";
+    return value;
+  });
+
+  const submit = await fetch(HF_SPACE_URL+"/gradio_api/call/"+encodeURIComponent(HF_API_NAME.replace(/^\//,"")), {
     method:"POST",
     headers:{...headers,"content-type":"application/json"},
-    body:JSON.stringify({
-      caption:description,
-      lyrics:"[Instrumental]",
-      thinking:true,
-      vocal_language:"unknown",
-      audio_duration:VIDEO_SECONDS,
-      audio_format:"mp3",
-      task_type:"text2music",
-      model:"acestep-v15-turbo",
-      inference_steps:8,
-      batch_size:1,
-      bpm:brief.bpm,
-      key_scale:brief.key,
-      use_random_seed:true
-    }),
+    body:JSON.stringify({data:values}),
     signal:AbortSignal.timeout(20_000)
   });
   const submitText = await submit.text();
   let submitted = {};
   try { submitted = submitText ? JSON.parse(submitText) : {}; } catch { submitted = {raw:submitText}; }
-  if (!submit.ok || !submitted.job_id) {
+  if (!submit.ok || !submitted.event_id) {
     const detail = submitted.detail ?? submitted.error ?? submitted.message ?? submitted.raw ?? ("HTTP "+submit.status);
     const detailText = typeof detail === "string" ? detail : JSON.stringify(detail);
-    console.error("[AI_DJ_SUBMIT_RESPONSE]", JSON.stringify({status:submit.status,host:HF_SPACE_URL,contentType:submit.headers.get("content-type"),detail:detailText?.slice(0,1200)}));
-    throw new Error("ACE-Step task submission failed (HTTP "+submit.status+"): "+String(detailText || "No response body").slice(0,900));
+    console.error("[AI_DJ_SUBMIT_RESPONSE]", JSON.stringify({status:submit.status,host:HF_SPACE_URL,endpoint:HF_API_NAME,detail:detailText?.slice(0,1200)}));
+    throw new Error("ACE-Step Gradio task submission failed (HTTP "+submit.status+"): "+String(detailText || "No event ID returned").slice(0,900));
   }
-  let job = null;
-  for (let i=0;i<24;i++) {
-    await new Promise(resolve=>setTimeout(resolve,1800));
-    const poll = await fetch(HF_SPACE_URL+"/v1/jobs/"+encodeURIComponent(submitted.job_id),{
-      headers,signal:AbortSignal.timeout(12_000)
-    });
-    job = await poll.json().catch(()=>({}));
-    if (!poll.ok) throw new Error("ACE-Step job status failed: HTTP "+poll.status);
-    if (job.status==="succeeded") break;
-    if (job.status==="failed") { const detail=typeof job.error==="string"?job.error:JSON.stringify(job.error ?? "unknown error"); throw new Error("ACE-Step generation failed: "+String(detail).slice(0,900)); }
-  }
-  if (job?.status!=="succeeded") throw new Error("ACE-Step music generation is still "+String(job?.status || "pending")+" after 43 seconds");
-  const audioPath = findAudioPath(job.result);
-  if (!audioPath) throw new Error("ACE-Step completed but returned no audio path");
+
+  const resultResponse = await fetch(HF_SPACE_URL+"/gradio_api/call/"+encodeURIComponent(HF_API_NAME.replace(/^\//,""))+"/"+encodeURIComponent(submitted.event_id), {
+    headers:{...headers,accept:"text/event-stream"},
+    signal:AbortSignal.timeout(150_000)
+  });
+  const resultText = await resultResponse.text();
+  if (!resultResponse.ok) throw new Error("ACE-Step Gradio result failed: HTTP "+resultResponse.status+" "+resultText.slice(0,700));
+  const dataLine = resultText.split(/\r?\n/).filter(line=>line.startsWith("data:")).pop();
+  if (!dataLine) throw new Error("ACE-Step Gradio returned no result data: "+resultText.slice(0,700));
+  let resultData;
+  try { resultData = JSON.parse(dataLine.slice(5).trim()); } catch { throw new Error("ACE-Step Gradio returned invalid result data"); }
+  const audioPath = findAudioPath(resultData);
+  if (!audioPath) throw new Error("ACE-Step completed but returned no audio file. Result: "+JSON.stringify(resultData).slice(0,700));
+
   let audioUrl;
   if (audioPath.startsWith("http://") || audioPath.startsWith("https://")) audioUrl = new URL(audioPath);
-  else if (audioPath.startsWith("/v1/audio")) audioUrl = new URL(audioPath,HF_SPACE_URL);
-  else {
-    audioUrl = new URL("/v1/audio",HF_SPACE_URL);
-    audioUrl.searchParams.set("path",audioPath);
-  }
-  const audioResponse = await fetch(audioUrl,{headers,signal:AbortSignal.timeout(20_000)});
+  else if (audioPath.startsWith("/")) audioUrl = new URL(audioPath,HF_SPACE_URL);
+  else audioUrl = new URL("/gradio_api/file="+audioPath.replace(/^\/+/,""),HF_SPACE_URL);
+  const audioResponse = await fetch(audioUrl,{headers,signal:AbortSignal.timeout(30_000)});
   if (!audioResponse.ok) throw new Error("ACE-Step audio download failed: HTTP "+audioResponse.status);
   const audio = Buffer.from(await audioResponse.arrayBuffer());
   if (!audio.length || audio.length>30*1024*1024) throw new Error("Generated soundtrack is empty or exceeds 30 MB");
   const audioFile = path.join(dir,"ai-dj-instrumental.mp3");
   await fs.writeFile(audioFile,audio);
-  return {file:audioFile,status:"generated",genre:brief.genre,bpm:brief.bpm,model:"ACE-Step 1.5 · Hugging Face"};
+  return {file:audioFile,status:"generated",genre:brief.genre,bpm:brief.bpm,model:"ACE-Step 1.5 · Hugging Face Gradio"};
 }
 async function generateInstrumental(dir, topic) {
   const brief=createDjBrief(topic);
