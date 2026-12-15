@@ -90,8 +90,8 @@ async function generateInstrumental(dir, topic) {
   if (!submit.ok || submitted.code && submitted.code !== 200 || !submitted.data?.task_id) throw new Error("ACE-Step task submission failed: " + (submitted.error || submit.status));
   const taskId = submitted.data.task_id;
   let task = null;
-  for (let i=0;i<45;i++) {
-    await new Promise(resolve=>setTimeout(resolve,4000));
+  for (let i=0;i<10;i++) {
+    await new Promise(resolve=>setTimeout(resolve,3000));
     const poll = await fetch(ACESTEP_API_URL + "/query_result", {
       method:"POST",headers,body:JSON.stringify({task_id_list:[taskId]}),signal:AbortSignal.timeout(15_000)
     });
@@ -101,7 +101,7 @@ async function generateInstrumental(dir, topic) {
     if (task?.status === 1) break;
     if (task?.status === 2) throw new Error("ACE-Step music generation failed");
   }
-  if (task?.status !== 1) throw new Error("ACE-Step music generation timed out after 3 minutes");
+  if (task?.status !== 1) throw new Error("ACE-Step music generation timed out after 30 seconds");
   let results;
   try { results = typeof task.result === "string" ? JSON.parse(task.result) : task.result; } catch { results = []; }
   const item = Array.isArray(results) ? results.find(x=>x.status === 1 && x.file) : null;
@@ -167,6 +167,11 @@ async function render(body) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rapsometeddy-video-"));
   const images = [];
   try {
+    // Start music generation alongside scene creation to fit the existing 60-second request window.
+    const musicPromise = generateInstrumental(dir,prompt).catch(error => {
+      console.error("[AI_DJ_GENERATION_FAILED]",error.message);
+      return {file:null,status:"failed",reason:error.message};
+    });
     for (let start=0; start<SCENE_COUNT; start+=3) {
       const batch = await Promise.all(Array.from({length:Math.min(3,SCENE_COUNT-start)}, async (_,offset) => {
         const i = start + offset;
@@ -177,12 +182,7 @@ async function render(body) {
       }));
       images.push(...batch);
     }
-    let music;
-    try { music = await generateInstrumental(dir,prompt); }
-    catch (error) {
-      console.error("[AI_DJ_GENERATION_FAILED]",error.message);
-      music = {file:null,status:"failed",reason:error.message};
-    }
+    const music = await musicPromise;
     const video = await createVideo(dir,images,music.file);
     const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds" + (music.file ? " · original AI DJ instrumental" : " · soundtrack pending"));
     return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,audioStatus:music.status,audioGenre:music.genre || null,audioBpm:music.bpm || null,audioReason:music.reason || null,telegramMessageId:sent.messageId || null,telegramFileId:sent.fileId || null};
