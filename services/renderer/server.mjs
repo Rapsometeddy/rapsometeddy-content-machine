@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.PORT || 80);
-const BOT_TOKEN = process.env.BOT_TOKEN || "";
+const HQ_MEDIA_UPLOAD_URL = process.env.HQ_MEDIA_UPLOAD_URL || "";
 const POLLINATIONS_API_KEY = process.env.POLLINATIONS_API_KEY || process.env.POLLINATIONS_KEY || "";
 const RENDER_SECRET = process.env.RENDER_WORKER_SECRET || "";
 const FFMPEG_PATH = process.env.FFMPEG_PATH || "/usr/bin/ffmpeg";
@@ -87,16 +87,24 @@ async function createVideo(dir, images) {
   return {file:videoFile,bytes:stat.size};
 }
 async function sendTelegramVideo(chatId, file, caption) {
-  if (!BOT_TOKEN) throw new Error("BOT_TOKEN is not configured on renderer");
-  const form = new FormData();
-  form.append("chat_id", String(chatId));
-  form.append("supports_streaming", "true");
-  form.append("video", new Blob([await fs.readFile(file)], {type:"video/mp4"}), "rapsometeddy.mp4");
-  if (caption) form.append("caption", caption);
-  const response = await fetch("https://api.telegram.org/bot" + BOT_TOKEN + "/sendVideo", {method:"POST",body:form,signal:AbortSignal.timeout(30_000)});
-  const result = await response.json();
-  if (!response.ok || !result.ok) throw new Error("Telegram sendVideo failed: " + (result.description || response.status));
-  return result.result;
+  if (!HQ_MEDIA_UPLOAD_URL) throw new Error("HQ_MEDIA_UPLOAD_URL is not configured");
+  if (!RENDER_SECRET) throw new Error("RENDER_WORKER_SECRET is not configured");
+  const video = await fs.readFile(file);
+  if (video.length > 4 * 1024 * 1024) throw new Error("MP4 exceeds the secure Vercel relay limit (4 MB)");
+  const response = await fetch(HQ_MEDIA_UPLOAD_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "video/mp4",
+      "x-render-secret": RENDER_SECRET,
+      "x-telegram-chat-id": String(chatId),
+      "x-video-caption": caption || ""
+    },
+    body: video,
+    signal: AbortSignal.timeout(30_000)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) throw new Error("HQ Bot video delivery failed: " + (result.error || response.status));
+  return result.message || {};
 }
 async function render(body) {
   const prompt = String(body.prompt || "Create a Rapsometeddy AI, tech and entrepreneurship visual.").trim().slice(0,3000);
@@ -123,7 +131,7 @@ async function render(body) {
   }
 }
 const server = http.createServer(async (req,res) => {
-  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{telegram:Boolean(BOT_TOKEN),pollinations:Boolean(POLLINATIONS_API_KEY),ffmpeg:Boolean(FFMPEG_PATH)}});
+  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),ffmpeg:Boolean(FFMPEG_PATH)}});
   if (req.method!=="POST" || req.url!=="/render") return json(res,404,{ok:false,error:"Not found"});
   if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
   if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
