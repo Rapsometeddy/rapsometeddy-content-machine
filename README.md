@@ -10,9 +10,9 @@ The pipeline is stage-aware. A scene-generation, FFmpeg, upload, or worker error
 
 ### Environment
 
-- `BOT_TOKEN` — Telegram bot token, configured only on the renderer service.
+- `BOT_TOKEN` — Telegram bot token; required by both the webhook app and renderer service.
 - `POLLINATIONS_API_KEY` — optional if the image endpoint/account requires it.
-- `RENDER_WORKER_SECRET` — optional shared secret used to authenticate the web app to the renderer.
+- `RENDER_WORKER_SECRET` — required shared secret; requests fail closed when it is missing.
 - `MEDIA_RENDERER_URL` — Vercel service binding for the renderer.
 
 ### Runtime constraints
@@ -22,7 +22,8 @@ The API route has a 60-second maximum duration and currently allows up to 58 sec
 ### Endpoints
 
 - `POST /api/telegram` — Telegram webhook.
-- `POST /api/render` — direct pipeline test.
+- `GET /api/render` — renderer health check (reports service and configuration status, not a full render test).
+- `POST /api/render` — protected direct pipeline test; requires the `x-render-secret` header matching `RENDER_WORKER_SECRET`.
 
 Test body:
 `{"prompt":"Create a cinematic Rapsometeddy AI/business short","telegramChatId":"YOUR_TELEGRAM_CHAT_ID"}`
