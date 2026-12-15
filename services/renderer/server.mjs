@@ -125,7 +125,8 @@ async function render(body) {
 const server = http.createServer(async (req,res) => {
   if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{telegram:Boolean(BOT_TOKEN),pollinations:Boolean(POLLINATIONS_API_KEY),ffmpeg:Boolean(FFMPEG_PATH)}});
   if (req.method!=="POST" || req.url!=="/render") return json(res,404,{ok:false,error:"Not found"});
-  if (RENDER_SECRET && req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
+  if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
+  if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
   try { const body=await readBody(req); return json(res,200,await render(body)); }
   catch(e) { console.error("[RENDERER]",e); return json(res,500,{ok:false,error:String(e?.message || e),code:e?.code || null}); }
 });
