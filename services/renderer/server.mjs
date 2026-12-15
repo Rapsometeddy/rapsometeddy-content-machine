@@ -125,7 +125,7 @@ async function render(body) {
     }
     const video = await createVideo(dir,images);
     const sent = await sendTelegramVideo(chatId,video.file,"🎬 Rapsometeddy video draft · 7 scenes · " + VIDEO_SECONDS + " seconds");
-    return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,telegramMessageId:sent.message_id || null,telegramFileId:sent.video?.file_id || null};
+    return {ok:true,status:"video-sent",media:"mp4",sceneCount:images.length,durationSeconds:VIDEO_SECONDS,videoBytes:video.bytes,telegramMessageId:sent.messageId || null,telegramFileId:sent.fileId || null};
   } finally {
     await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
   }
