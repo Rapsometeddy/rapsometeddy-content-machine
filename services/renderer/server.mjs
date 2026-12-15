@@ -181,7 +181,7 @@ async function generateFromHuggingFace(dir, topic, brief) {
   let audioResponse = await fetch(audioUrl,{headers:downloadHeaders,signal:AbortSignal.timeout(30_000)});
   if (!audioResponse.ok && audioResponse.status === 403 && !audioUrl.pathname.includes("/gradio_api/file=")) {
     const pathValue = typeof resultData === "string" ? resultData : JSON.stringify(resultData);
-    const match = pathValue.match(/\\/tmp\\/gradio\\/[^"\\s]+/);
+    const match = pathValue.match(/\/tmp\/gradio\/[^"\s]+/);
     if (match) {
       const fallbackUrl = new URL("/gradio_api/file="+match[0],HF_SPACE_URL);
       audioResponse = await fetch(fallbackUrl,{headers:{"x-hf-authorization":"Bearer "+HF_TOKEN},signal:AbortSignal.timeout(30_000)});
