@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { renderContent } from "../../../lib/media-pipeline";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 export async function GET() {
@@ -27,7 +27,9 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const result = await renderContent({
       prompt: String(body.prompt || "Create a short motivational tech/business video for Rapsometeddy"),
-      telegramChatId: body.telegramChatId ?? body.chatId
+      telegramChatId: body.telegramChatId ?? body.chatId,
+      action: body.action === "music" || body.action === "video" ? body.action : "render",
+      audioFileId: typeof body.audioFileId === "string" ? body.audioFileId : undefined
     });
     return NextResponse.json({ ok: true, elapsedMs: Date.now()-startedAt, ...result });
   } catch (error) {
