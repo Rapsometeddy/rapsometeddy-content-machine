@@ -420,7 +420,7 @@ async function render(body) {
   }
 }
 const server = http.createServer(async (req,res) => {
-  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDjConfigured:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
+  if (req.method==="GET" && req.url==="/health") return json(res,200,{ok:true,service:"rapsometeddy-video-renderer",media:"mp4",configured:{hqVideoRelay:Boolean(HQ_MEDIA_UPLOAD_URL && RENDER_SECRET),hqAudioRelay:Boolean(HQ_MEDIA_DOWNLOAD_URL && RENDER_SECRET),pollinations:Boolean(POLLINATIONS_API_KEY),aiDjConfigured:Boolean(HF_TOKEN || ACESTEP_API_URL),aiDjProvider:HF_TOKEN?"huggingface-zero-gpu":ACESTEP_API_URL?"self-hosted-ace-step":"not-configured",ffmpeg:Boolean(FFMPEG_PATH)}});
   if (req.method!=="POST" || !["/render","/music","/video"].includes(req.url)) return json(res,404,{ok:false,error:"Not found"});
   if (!RENDER_SECRET) return json(res,503,{ok:false,error:"Renderer authentication is not configured"});
   if (req.headers["x-render-secret"]!==RENDER_SECRET) return json(res,401,{ok:false,error:"Unauthorized"});
